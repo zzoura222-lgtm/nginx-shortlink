@@ -17,6 +17,33 @@ REDIRECT_DIR.mkdir(parents=True, exist_ok=True)
 ALPHABET = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
 
 
+def make_config(token, url):
+    return (
+        f"location = /{token} "
+        f"{{ return 302 '{url}'; }}\n"
+        f"location ^~ /{token}/ "
+        f"{{ return 302 '{url}'; }}\n"
+    )
+
+
+def migrate_existing_links():
+    for path in REDIRECT_DIR.glob("*.conf"):
+        content = path.read_text(encoding="utf-8")
+
+        match = re.fullmatch(
+            r"location = /([A-Za-z0-9]{7})/[^ ]+ "
+            r"\{ return 302 '([^']+)'; \}\s*",
+            content
+        )
+
+        if match:
+            token, url = match.groups()
+            path.write_text(
+                make_config(token, url),
+                encoding="utf-8"
+            )
+
+
 class Handler(BaseHTTPRequestHandler):
 
     def authorized(self):
@@ -73,16 +100,10 @@ class Handler(BaseHTTPRequestHandler):
 <form method="POST" action="/create">
 
 <p>URL de destination :</p>
-<input name="url" type="url" required style="width:350px">
-
-<p>Deuxième segment personnalisé :</p>
-<input name="custom" type="text"
-       required maxlength="100"
-       pattern="[a-zA-Z0-9._~-]+"
-       placeholder="promo-noel-2026"
+<input name="url" type="url" required
        style="width:350px">
 
-<p>Le premier segment sera généré automatiquement.</p>
+<p>Tu pourras ajouter ton texte au lien après sa création.</p>
 
 <button type="submit">Créer le lien</button>
 
@@ -111,29 +132,17 @@ class Handler(BaseHTTPRequestHandler):
             )
 
             url = data.get("url", [""])[0].strip()
-            custom = data.get("custom", [""])[0].strip()
-
             parsed = urlparse(url)
 
             if (
                 parsed.scheme not in ("http", "https")
                 or not parsed.netloc
-                or any(c in url for c in ("'", "\\", "\r", "\n"))
+                or any(c in url for c in ("'", "\\", "\r", "\n", "$"))
             ):
                 self.send_error(400, "URL invalide")
                 return
 
-            if (
-                not custom
-                or len(custom) > 100
-                or not re.fullmatch(r"[a-zA-Z0-9._~-]+", custom)
-                or custom in (".", "..")
-            ):
-                self.send_error(400, "Deuxième segment invalide")
-                return
-
             while True:
-
                 token = ''.join(
                     secrets.choice(ALPHABET)
                     for _ in range(7)
@@ -144,12 +153,10 @@ class Handler(BaseHTTPRequestHandler):
                 if not filename.exists():
                     break
 
-            config = (
-                f"location = /{token}/{custom} "
-                f"{{ return 302 '{url}'; }}\n"
+            filename.write_text(
+                make_config(token, url),
+                encoding="utf-8"
             )
-
-            filename.write_text(config, encoding="utf-8")
 
             result = subprocess.run(
                 ["nginx", "-s", "reload"],
@@ -159,23 +166,24 @@ class Handler(BaseHTTPRequestHandler):
 
             if result.returncode != 0:
                 filename.unlink(missing_ok=True)
-                self.send_error(
-                    500,
-                    "Erreur de rechargement NGINX"
-                )
+                self.send_error(500, "Erreur de rechargement NGINX")
                 return
 
             host = self.headers.get("Host", "localhost")
-            link = f"https://{host}/{token}/{custom}"
+            link = f"https://{host}/{token}"
 
             self.page(
                 "<p>Votre lien est prêt :</p>"
                 f'<p><a href="{html.escape(link)}">'
                 f'{html.escape(link)}</a></p>'
+                '<p>Vous pouvez ajouter le texte de votre choix après cet identifiant.</p>'
                 '<p><a href="/admin">Créer un autre lien</a></p>'
             )
 
         except Exception:
             self.send_error(500, "Erreur interne")
+
+
+migrate_existing_links()
 
 HTTPServer(("127.0.0.1", 8080), Handler).serve_forever()
