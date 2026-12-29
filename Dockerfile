@@ -3,8 +3,13 @@ FROM nginx:alpine
 
 RUN apk add --no-cache \
     python3 \
-    certbot \
+    py3-pip \
     openssl
+
+RUN python3 -m venv /opt/certbot \
+    && /opt/certbot/bin/pip install --no-cache-dir --upgrade certbot \
+    && ln -s /opt/certbot/bin/certbot /usr/local/bin/certbot \
+    && certbot --version
 
 WORKDIR /app
 
