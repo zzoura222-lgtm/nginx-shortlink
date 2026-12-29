@@ -22,10 +22,18 @@ IMAGE_DIR.mkdir(parents=True, exist_ok=True)
 ALPHABET = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
 
 IMAGE_TYPES = {
-    "image/png": ("png", lambda b: b.startswith(b"\x89PNG\r\n\x1a\n")),
-    "image/jpeg": ("jpg", lambda b: b.startswith(b"\xff\xd8\xff")),
-    "image/gif": ("gif", lambda b: b.startswith((b"GIF87a", b"GIF89a"))),
-    "image/webp": ("webp", lambda b: b.startswith(b"RIFF") and b[8:12] == b"WEBP"),
+    "image/png": (".png", lambda b: b.startswith(b"\x89PNG\r\n\x1a\n")),
+    "image/jpeg": (".jpg", lambda b: b.startswith(b"\xff\xd8\xff")),
+    "image/gif": (".gif", lambda b: b.startswith((b"GIF87a", b"GIF89a"))),
+    "image/webp": (".webp", lambda b: b.startswith(b"RIFF") and b[8:12] == b"WEBP"),
+}
+
+IMAGE_MIMES = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".gif": "image/gif",
+    ".webp": "image/webp",
 }
 
 
@@ -40,7 +48,11 @@ def make_config(token, url):
 
 def create_token():
     while True:
-        token = ''.join(secrets.choice(ALPHABET) for _ in range(7))
+        token = ''.join(
+            secrets.choice(ALPHABET)
+            for _ in range(7)
+        )
+
         if not (REDIRECT_DIR / (token + ".conf")).exists():
             if not any(IMAGE_DIR.glob(token + ".*")):
                 return token
@@ -58,7 +70,54 @@ def migrate_existing_links():
 
         if match:
             token, url = match.groups()
-            path.write_text(make_config(token, url), encoding="utf-8")
+            path.write_text(
+                make_config(token, url),
+                encoding="utf-8"
+            )
+
+
+def migrate_existing_images():
+    changed = False
+
+    for image_path in IMAGE_DIR.iterdir():
+        if not image_path.is_file():
+            continue
+
+        token = image_path.stem
+
+        if not re.fullmatch(r"[A-Za-z0-9]{7}", token):
+            continue
+
+        mime = IMAGE_MIMES.get(image_path.suffix.lower())
+
+        if not mime:
+            continue
+
+        config_path = REDIRECT_DIR / f"{token}.conf"
+
+        config_path.write_text(
+            f"location = /{token} {{\n"
+            f"    alias {image_path};\n"
+            f"    default_type {mime};\n"
+            f"    add_header X-Content-Type-Options nosniff;\n"
+            f"}}\n"
+            f"location ^~ /{token}/ {{\n"
+            f"    rewrite ^/{token}/.*$ /{token} last;\n"
+            f"}}\n",
+            encoding="utf-8"
+        )
+
+        changed = True
+
+    if changed:
+        result = subprocess.run(
+            ["nginx", "-s", "reload"],
+            capture_output=True,
+            text=True
+        )
+
+        if result.returncode != 0:
+            print("NGINX reload error:", result.stderr)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -94,7 +153,10 @@ class Handler(BaseHTTPRequestHandler):
 </html>"""
 
         self.send_response(status)
-        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header(
+            "Content-Type",
+            "text/html; charset=utf-8"
+        )
         self.end_headers()
         self.wfile.write(body.encode())
 
@@ -115,6 +177,7 @@ class Handler(BaseHTTPRequestHandler):
 
         self.page("""
 <h3>Créer un lien de redirection</h3>
+
 <form method="POST" action="/create">
 <p>URL de destination :</p>
 <input name="url" type="url" required style="width:350px">
@@ -124,9 +187,11 @@ class Handler(BaseHTTPRequestHandler):
 <hr>
 
 <h3>Uploader une image</h3>
+
 <form method="POST" action="/upload" enctype="multipart/form-data">
 <p>Sélectionner une image :</p>
-<input type="file" name="image" accept="image/png,image/jpeg,image/gif,image/webp" required>
+<input type="file" name="image"
+accept="image/png,image/jpeg,image/gif,image/webp" required>
 <p>Maximum : 5 Mo</p>
 <button type="submit">Uploader l'image</button>
 </form>
@@ -152,6 +217,7 @@ class Handler(BaseHTTPRequestHandler):
             body = self.rfile.read(length)
 
             if self.path == "/create":
+
                 data = parse_qs(body.decode("utf-8"))
                 url = data.get("url", [""])[0].strip()
                 parsed = urlparse(url)
@@ -165,8 +231,13 @@ class Handler(BaseHTTPRequestHandler):
                     return
 
                 token = create_token()
+
                 filename = REDIRECT_DIR / (token + ".conf")
-                filename.write_text(make_config(token, url), encoding="utf-8")
+
+                filename.write_text(
+                    make_config(token, url),
+                    encoding="utf-8"
+                )
 
                 result = subprocess.run(
                     ["nginx", "-s", "reload"],
@@ -184,7 +255,8 @@ class Handler(BaseHTTPRequestHandler):
 
                 self.page(
                     "<p>Votre lien est prêt :</p>"
-                    f'<p><a href="{html.escape(link)}">{html.escape(link)}</a></p>'
+                    f'<p><a href="{html.escape(link)}">'
+                    f'{html.escape(link)}</a></p>'
                     '<p><a href="/admin">Retour à l’administration</a></p>'
                 )
                 return
@@ -203,7 +275,10 @@ class Handler(BaseHTTPRequestHandler):
             uploaded = None
 
             for part in message.iter_parts():
-                if part.get_param("name", header="content-disposition") == "image":
+                if part.get_param(
+                    "name",
+                    header="content-disposition"
+                ) == "image":
                     uploaded = part
                     break
 
@@ -225,11 +300,12 @@ class Handler(BaseHTTPRequestHandler):
             extension, validator = IMAGE_TYPES[mime]
 
             if not validator(image_data):
-                self.send_error(400, "Le contenu n'est pas une image valide")
+                self.send_error(400, "Image invalide")
                 return
 
             token = create_token()
-            image_path = IMAGE_DIR / f"{token}.{extension}"
+
+            image_path = IMAGE_DIR / f"{token}{extension}"
             config_path = REDIRECT_DIR / f"{token}.conf"
 
             image_path.write_bytes(image_data)
@@ -239,6 +315,9 @@ class Handler(BaseHTTPRequestHandler):
                 f"    alias {image_path};\n"
                 f"    default_type {mime};\n"
                 f"    add_header X-Content-Type-Options nosniff;\n"
+                f"}}\n"
+                f"location ^~ /{token}/ {{\n"
+                f"    rewrite ^/{token}/.*$ /{token} last;\n"
                 f"}}\n",
                 encoding="utf-8"
             )
@@ -261,7 +340,8 @@ class Handler(BaseHTTPRequestHandler):
             self.page(
                 "<h3>Image uploadée avec succès !</h3>"
                 "<p>Votre URL publique :</p>"
-                f'<p><a href="{html.escape(link)}">{html.escape(link)}</a></p>'
+                f'<p><a href="{html.escape(link)}">'
+                f'{html.escape(link)}</a></p>'
                 f'<p><img src="{html.escape(link)}" style="max-width:350px"></p>'
                 '<p><a href="/admin">Uploader une autre image</a></p>'
             )
@@ -271,5 +351,6 @@ class Handler(BaseHTTPRequestHandler):
 
 
 migrate_existing_links()
+migrate_existing_images()
 
 HTTPServer(("127.0.0.1", 8080), Handler).serve_forever()
